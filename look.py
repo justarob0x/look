@@ -8,7 +8,7 @@ blinks the tab and can speak; it never clicks, types or navigates.
   look look [N]            title, URL, visible text (N chars, default 6000) and numbered things you can act on
   look shot                screenshot of the tab -> prints the JPEG path
   look point WHAT [NOTE]   highlight an element: a number from `look`, "css:SELECTOR", or text it contains
-  look flash [NOTE]        blink the tab's title and icon red for 12 s (point does this too)
+  look flash [NOTE]        blink the tab's title and icon, and the taskbar button if set up, for 25 s (point does this too)
   look say TEXT            speak TEXT through the tab (Chrome's built-in voice, the PC's speakers)
   look clear               remove the highlight and stop the blinking
   look tabs                every tab, marked FRONT (focused) or visible (shown in its window)
@@ -22,9 +22,10 @@ Chrome then asks "Allow remote debugging?" when a session starts. A session is o
 keeps one connection open (so Chrome asks once), and ends after 3 idle hours or on `stop`.
 
 Config: ~/.config/look/config.json (optional), e.g.
-  {"ssh_host": "mypc", "profiles": {"debug": 9222}}
+  {"ssh_host": "mypc", "profiles": {"debug": 9222}, "taskbar_flash": "..."}
 ssh_host is the SSH alias of the Windows PC (or set LOOK_SSH_HOST). A profile is either a port (a Chrome started
-with --remote-debugging-port=PORT) or the path of a Chrome user data directory on the PC.
+with --remote-debugging-port=PORT) or the path of a Chrome user data directory on the PC. taskbar_flash is a
+command for the PC that runs windows/look-flash.ps1 in the signed-in desktop session (see README).
 """
 import base64, json, os, socket, subprocess, sys, time
 
@@ -33,10 +34,12 @@ CONFIG = os.path.expanduser("~/.config/look/config.json")
 # "main" is resolved on the PC itself, so no user name is needed here.
 PROFILES = {"main": r"$env:LOCALAPPDATA\Google\Chrome\User Data"}
 SSH_HOST = os.environ.get("LOOK_SSH_HOST", "")
+TASKBAR_FLASH = ""   # remote command that flashes Chrome's taskbar button; {title_b64} = the tab's title
 if os.path.exists(CONFIG):
     _c = json.load(open(CONFIG))
     PROFILES.update(_c.get("profiles", {}))
     SSH_HOST = SSH_HOST or _c.get("ssh_host", "")
+    TASKBAR_FLASH = _c.get("taskbar_flash", "")
 IDLE_SECONDS = 3 * 3600
 
 JS_FRONT = "({v: document.visibilityState, f: document.hasFocus()})"
@@ -257,11 +260,10 @@ class Session:
                 raise RuntimeError("point needs a number, css:SELECTOR or some text")
             r = self.ev(t, "%s(%s,%s,%d)" % (JS_POINT, json.dumps(args[0]), json.dumps(" ".join(args[1:])), 25))
             if isinstance(r, dict) and "pointed" in r:
-                self.ev(t, "%s(%s,%d)" % (JS_FLASH, json.dumps(" ".join(args[1:])), 12))
-                r["tab"] = "flashing 12 s"
+                r["tab"] = self.flash(t, " ".join(args[1:]))
             return "\n".join(filter(None, [note, json.dumps(r, ensure_ascii=False)]))
         if cmd == "flash":
-            return self.ev(t, "%s(%s,%d)" % (JS_FLASH, json.dumps(" ".join(args)), 12))
+            return self.flash(t, " ".join(args))
         if cmd == "say":
             # Chrome's built-in voice, played by the tab itself on the PC's speakers.
             r = self.ev(t, "(t=>{if(!window.speechSynthesis)return 'no speech in this page';speechSynthesis.cancel();"
@@ -273,6 +275,15 @@ class Session:
             self.ev(t, "document.getElementById('__look_pointer')?.remove(); window.__look_flash && window.__look_flash()")
             return "cleared"
         raise RuntimeError("unknown command %s" % cmd)
+
+    def flash(self, t, note, ttl=25):
+        """Blink the tab's title and icon, and the window's taskbar button if a command is configured."""
+        if TASKBAR_FLASH:
+            title = self.ev(t, "window.__look_flash ? '' : document.title") or ""
+            b64 = base64.b64encode(title[:60].encode()).decode()
+            subprocess.Popen(["ssh", "-n", SSH_HOST, TASKBAR_FLASH.replace("{title_b64}", b64)],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return self.ev(t, "%s(%s,%d)" % (JS_FLASH, json.dumps(note), ttl)) + (" + taskbar" if TASKBAR_FLASH else "")
 
     def close(self):
         try:
