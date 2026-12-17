@@ -23,7 +23,12 @@ public static class LookFlash {
   public static void Flash(IntPtr h, uint n) { var f = new FLASHWINFO(); f.cbSize = (uint)Marshal.SizeOf(f); f.hwnd = h; f.dwFlags = 3; f.uCount = n; f.dwTimeout = 0; FlashWindowEx(ref f); }
 }
 "@
-$all = [LookFlash]::Chromes()
-$hit = @($all | Where-Object { $want -and $_.Value.Contains($want) })
+# The tab's title blinks while this runs, so the window shows the real title only part of the time: keep looking.
+$hit = @()
+for ($i = 0; $i -lt 20 -and $hit.Count -eq 0; $i++) {
+  $all = [LookFlash]::Chromes()
+  $hit = @($all | Where-Object { $want -and $_.Value.Contains($want) })
+  if ($hit.Count -eq 0 -and $want) { Start-Sleep -Milliseconds 150 }
+}
 if ($hit.Count -eq 0) { $hit = $all }
 foreach ($w in $hit) { [LookFlash]::Flash($w.Key, $Count) }
